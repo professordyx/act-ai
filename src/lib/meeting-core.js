@@ -64,12 +64,34 @@ export async function audit(sdb, me, e) {
   });
 }
 
-// Melhor esforço: SendEmail só alcança usuários cadastrados no app; falhas não interrompem o fluxo.
+// Texto vindo do usuário nunca é interpolado cru em e-mail: sem tags, sem quebras de
+// linha no assunto e sem URLs clicáveis (phishing em nome do app).
+const cleanText = (value, max, keepLines = false) => {
+  let s = String(value || "").replace(/[<>]/g, "").replace(/https?:\/\//gi, (m) => m.replace("://", "[:]//"));
+  s = keepLines ? s.replace(/[\r\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, " ") : s.replace(/\s+/g, " ");
+  return s.slice(0, max).trim();
+};
+
+// Melhor esforço: só usuários registrados no app recebem e-mail. Endereços livres
+// informados no fluxo de reunião (revisor, aprovador, participantes) são descartados,
+// para o app não disparar mensagens a destinatários arbitrários.
 export async function notify(sdb, to, subject, body) {
-  const list = [...new Set([].concat(to).filter(Boolean))];
+  const list = [...new Set([].concat(to).filter(Boolean).map((t) => String(t).toLowerCase()))].slice(0, 50);
+  if (!list.length) return;
+  let page = { items: [] };
+  try {
+    page = await sdb.entities.User.filter({ email: { $in: list } }, { limit: 100 });
+  } catch (err) {
+    console.error("notify: não foi possível validar destinatários", err?.message);
+    return;
+  }
+  const recipients = [...new Set(page.items.map((u) => String(u.email || "").toLowerCase()).filter(Boolean))];
+  if (!recipients.length) return;
+  const safeSubject = cleanText(subject, 140);
+  const safeBody = cleanText(body, 1200, true);
   await Promise.all(
-    list.map((t) =>
-      sdb.integrations.Core.SendEmail({ to: t, subject, body, category: "transactional" }).catch((err) =>
+    recipients.map((t) =>
+      sdb.integrations.Core.SendEmail({ to: t, subject: safeSubject, body: safeBody, category: "transactional" }).catch((err) =>
         console.error("notify falhou", t, err?.message),
       ),
     ),

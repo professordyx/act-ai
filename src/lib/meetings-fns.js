@@ -200,7 +200,13 @@ export const addRecording = createServerFn({ method: "POST" }).middleware([requi
     if (!rel.canEdit) fail("Sem permissão para enviar gravação", 403);
     if (["em_revisao", "aguardando_aprovacao", "aprovada", "arquivada"].includes(m.status)) fail("A reunião não aceita novas gravações neste status");
     await assertRecordingAllowed(sdb, me, data.durationSeconds);
-    const r = await sdb.entities.Recording.create({ meetingId: m.id, fileName: data.fileName, fileUrl: data.fileUri, fileSizeBytes: data.fileSizeBytes, mimeType: data.mimeType, durationSeconds: data.durationSeconds, uploadedByUserId: me.email, uploadedAt: new Date().toISOString(), processingStatus: "enviado" });
+    // A URI vem do cliente: só pode ser vinculada a uma única reunião. Sem isso, o servidor
+    // assinaria (com service role) o arquivo privado de outra reunião na hora de transcrever.
+    const fileUri = data.fileUri.trim();
+    if (!fileUri) fail("Envie o arquivo da gravação");
+    const bound = await sdb.entities.Recording.filter({ fileUrl: fileUri }, { limit: 1 });
+    if (bound.items.length) fail("Esta gravação já está vinculada a uma reunião", 409);
+    const r = await sdb.entities.Recording.create({ meetingId: m.id, fileName: data.fileName, fileUrl: fileUri, fileSizeBytes: data.fileSizeBytes, mimeType: data.mimeType, durationSeconds: data.durationSeconds, uploadedByUserId: me.email, uploadedAt: new Date().toISOString(), processingStatus: "enviado" });
     await sdb.entities.Meeting.update(m.id, { latestRecordingId: r.id, status: m.status === "aguardando_upload" ? "gravacao_enviada" : m.status });
     await audit(sdb, me, { entityType: "recording", entityId: r.id, meetingId: m.id, eventType: "gravacao_enviada", description: `Gravação "${data.fileName}" enviada (armazenamento privado)` });
     return { id: r.id };
@@ -218,6 +224,11 @@ export const transcribeRecording = createServerFn({ method: "POST" }).middleware
     if (["em_revisao", "aguardando_aprovacao", "aprovada", "arquivada"].includes(m.status)) fail("A transcrição não pode ser refeita neste status");
     const rec = data.recordingId ? await sdb.entities.Recording.get(data.recordingId).catch(() => null) : null;
     if (data.mode !== "manual" && !rec) fail("Envie uma gravação válida antes de transcrever");
+    // Só transcreve arquivo vinculado a ESTA reunião e enviado por quem pede (ou admin):
+    // o servidor assina a URI com service role, então a posse precisa ser conferida aqui.
+    if (rec && (rec.meetingId !== m.id || (!me.isAdmin && rec.uploadedByUserId !== me.email))) {
+      fail("Gravação não pertence a esta reunião", 403);
+    }
     if (data.mode === "manual" && !data.text?.trim()) fail("Cole o texto da transcrição");
     const lang = meetingLanguage(m);
     const t = await sdb.entities.Transcript.create({ meetingId: m.id, recordingId: rec?.id, language: LANG_LOCALES[lang], content: "", status: "processando", source: data.mode === "auto" ? "automatica" : data.mode, createdByUserId: me.email });
