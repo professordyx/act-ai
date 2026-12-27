@@ -7,6 +7,7 @@ import ProblemSection from "@/components/landing/ProblemSection";
 import BenefitsSection from "@/components/landing/BenefitsSection";
 import ControlSection from "@/components/landing/ControlSection";
 import ClosingCta from "@/components/landing/ClosingCta";
+import PublicFooter from "@/components/landing/PublicFooter";
 
 export default function LandingPage() {
   const { lang } = useI18n();
@@ -23,6 +24,7 @@ export default function LandingPage() {
       <BenefitsSection copy={copy.benefits} />
       <ControlSection control={copy.control} languages={copy.languages} />
       <ClosingCta copy={copy.closing} to={to} search={search} />
+      <PublicFooter />
     </div>
   );
 }

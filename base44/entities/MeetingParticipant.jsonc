@@ -32,6 +32,11 @@
         "ausente",
         "desconhecido"
       ]
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Descri\u00e7\u00e3o livre do participante (at\u00e9 1000 caracteres)"
     }
   },
   "required": [
