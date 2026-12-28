@@ -4,6 +4,7 @@
 
 import { createClientFromRequest } from "@base44/sdk";
 import { getRequest } from "@tanstack/react-start/server";
+import { cleanEmailText, normalizeRecipients, registeredRecipients } from "@/lib/security-guards";
 
 export const ALL_ROLES = ["admin", "organizer", "reviewer", "approver", "participant", "auditor"];
 
@@ -64,19 +65,11 @@ export async function audit(sdb, me, e) {
   });
 }
 
-// Texto vindo do usuário nunca é interpolado cru em e-mail: sem tags, sem quebras de
-// linha no assunto e sem URLs clicáveis (phishing em nome do app).
-const cleanText = (value, max, keepLines = false) => {
-  let s = String(value || "").replace(/[<>]/g, "").replace(/https?:\/\//gi, (m) => m.replace("://", "[:]//"));
-  s = keepLines ? s.replace(/[\r\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, " ") : s.replace(/\s+/g, " ");
-  return s.slice(0, max).trim();
-};
-
 // Melhor esforço: só usuários registrados no app recebem e-mail. Endereços livres
 // informados no fluxo de reunião (revisor, aprovador, participantes) são descartados,
 // para o app não disparar mensagens a destinatários arbitrários.
 export async function notify(sdb, to, subject, body) {
-  const list = [...new Set([].concat(to).filter(Boolean).map((t) => String(t).toLowerCase()))].slice(0, 50);
+  const list = normalizeRecipients(to);
   if (!list.length) return;
   let page = { items: [] };
   try {
@@ -85,10 +78,10 @@ export async function notify(sdb, to, subject, body) {
     console.error("notify: não foi possível validar destinatários", err?.message);
     return;
   }
-  const recipients = [...new Set(page.items.map((u) => String(u.email || "").toLowerCase()).filter(Boolean))];
+  const recipients = registeredRecipients(list, page.items);
   if (!recipients.length) return;
-  const safeSubject = cleanText(subject, 140);
-  const safeBody = cleanText(body, 1200, true);
+  const safeSubject = cleanEmailText(subject, 140);
+  const safeBody = cleanEmailText(body, 1200, true);
   await Promise.all(
     recipients.map((t) =>
       sdb.integrations.Core.SendEmail({ to: t, subject: safeSubject, body: safeBody, category: "transactional" }).catch((err) =>

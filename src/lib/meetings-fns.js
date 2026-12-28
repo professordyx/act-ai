@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth-middleware";
 import { LANG_LOCALES, MEETING_LANGUAGES, MOCK_TRANSCRIPT, audit, db, fail, getMeetingFor, hasRole, loadMe, meetingLanguage } from "@/lib/meeting-core";
 import { detectTextLanguage, loadTranscriptionConfig, transcribeWithProvider, translateTranscript } from "@/lib/transcription.server";
 import { PLAN, assertCanStartMeeting, assertRecordingAllowed, billingState } from "@/lib/billing-core";
+import { isRecordingUriBound, recordingAccess } from "@/lib/security-guards";
 
 const str = (n) => z.string().max(n);
 
@@ -205,7 +206,7 @@ export const addRecording = createServerFn({ method: "POST" }).middleware([requi
     const fileUri = data.fileUri.trim();
     if (!fileUri) fail("Envie o arquivo da gravação");
     const bound = await sdb.entities.Recording.filter({ fileUrl: fileUri }, { limit: 1 });
-    if (bound.items.length) fail("Esta gravação já está vinculada a uma reunião", 409);
+    if (isRecordingUriBound(bound.items)) fail("Esta gravação já está vinculada a uma reunião", 409);
     const r = await sdb.entities.Recording.create({ meetingId: m.id, fileName: data.fileName, fileUrl: fileUri, fileSizeBytes: data.fileSizeBytes, mimeType: data.mimeType, durationSeconds: data.durationSeconds, uploadedByUserId: me.email, uploadedAt: new Date().toISOString(), processingStatus: "enviado" });
     await sdb.entities.Meeting.update(m.id, { latestRecordingId: r.id, status: m.status === "aguardando_upload" ? "gravacao_enviada" : m.status });
     await audit(sdb, me, { entityType: "recording", entityId: r.id, meetingId: m.id, eventType: "gravacao_enviada", description: `Gravação "${data.fileName}" enviada (armazenamento privado)` });
@@ -226,9 +227,7 @@ export const transcribeRecording = createServerFn({ method: "POST" }).middleware
     if (data.mode !== "manual" && !rec) fail("Envie uma gravação válida antes de transcrever");
     // Só transcreve arquivo vinculado a ESTA reunião e enviado por quem pede (ou admin):
     // o servidor assina a URI com service role, então a posse precisa ser conferida aqui.
-    if (rec && (rec.meetingId !== m.id || (!me.isAdmin && rec.uploadedByUserId !== me.email))) {
-      fail("Gravação não pertence a esta reunião", 403);
-    }
+    if (rec && !recordingAccess(me, m.id, rec).ok) fail("Gravação não pertence a esta reunião", 403);
     if (data.mode === "manual" && !data.text?.trim()) fail("Cole o texto da transcrição");
     const lang = meetingLanguage(m);
     const t = await sdb.entities.Transcript.create({ meetingId: m.id, recordingId: rec?.id, language: LANG_LOCALES[lang], content: "", status: "processando", source: data.mode === "auto" ? "automatica" : data.mode, createdByUserId: me.email });
