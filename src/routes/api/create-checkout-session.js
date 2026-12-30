@@ -2,6 +2,7 @@
 // O servidor guarda a chave secreta e o preço; o cliente escolhe apenas a quantidade de assentos.
 import { createFileRoute } from "@tanstack/react-router";
 import { secrets } from "base44:runtime";
+import { requireUserRoute } from "@/lib/auth-middleware";
 
 const STRIPE_API = "https://api.stripe.com/v1";
 const STRIPE_VERSION = "2026-03-25.dahlia";
@@ -10,6 +11,8 @@ const MAX_SEATS = 50;
 
 export const Route = createFileRoute("/api/create-checkout-session")({
   server: {
+    // Só um usuário autenticado inicia um checkout: a rota usa a chave secreta do Stripe.
+    middleware: [requireUserRoute],
     handlers: {
       POST: async ({ request }) => {
         const secretKey = secrets.get("STRIPE_SECRET_KEY");

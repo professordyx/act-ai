@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
 import { FileAudio, Loader2, Upload } from "lucide-react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { base44 } from "@/api/base44Client";
-import { addRecording } from "@/lib/meetings-fns";
+import { uploadRecording } from "@/lib/recording-upload";
 import MeetingRecorder from "@/components/meetings/MeetingRecorder";
-import { useAct } from "@/hooks/use-act";
 import { fmt } from "@/lib/labels";
 import { useI18n } from "@/lib/i18n";
 
@@ -14,7 +14,7 @@ export default function RecordingCard({ data }) {
   const { meeting: m, recordings, perms } = data;
   const input = useRef(null);
   const [busy, setBusy] = useState(false);
-  const add = useAct(addRecording, t("toast.recordingUploaded"));
+  const qc = useQueryClient();
   const locked = ["em_revisao", "aguardando_aprovacao", "aprovada", "arquivada"].includes(m.status);
 
   const onFile = async (e) => {
@@ -22,8 +22,10 @@ export default function RecordingCard({ data }) {
     if (!file) return;
     setBusy(true);
     try {
-      const { file_uri } = await base44.integrations.Core.UploadPrivateFile({ file });
-      await add.mutateAsync({ meetingId: m.id, fileName: file.name, fileUri: file_uri, fileSizeBytes: file.size, mimeType: file.type || undefined });
+      // O servidor confere a reunião, deriva a duração do arquivo e grava no armazenamento privado.
+      await uploadRecording({ meetingId: m.id, file });
+      qc.invalidateQueries();
+      toast.success(t("toast.recordingUploaded"));
     } catch (err) {
       toast.error(err?.message || t("rec.uploadFailed"));
     } finally {

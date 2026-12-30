@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
+import { getAccessToken } from "@base44/sdk";
 
 const STRIPE_JS = "https://js.stripe.com/dahlia/stripe.js";
 
@@ -49,7 +50,10 @@ export default function EmbeddedCheckoutForm({ seats, errorText }) {
           loadStripeJs(),
           fetch("/api/create-checkout-session", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
+            },
             body: JSON.stringify({ seats }),
           }),
         ]);

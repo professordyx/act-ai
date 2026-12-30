@@ -3,8 +3,8 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { LANG_LOCALES, MEETING_LANGUAGES, MOCK_TRANSCRIPT, audit, db, fail, getMeetingFor, hasRole, loadMe, meetingLanguage } from "@/lib/meeting-core";
 import { detectTextLanguage, loadTranscriptionConfig, transcribeWithProvider, translateTranscript } from "@/lib/transcription.server";
-import { PLAN, assertCanStartMeeting, assertRecordingAllowed, billingState } from "@/lib/billing-core";
-import { isRecordingUriBound, recordingAccess } from "@/lib/security-guards";
+import { PLAN, assertCanStartMeeting, billingState } from "@/lib/billing-core";
+import { recordingAccess } from "@/lib/security-guards";
 
 const str = (n) => z.string().max(n);
 
@@ -192,27 +192,8 @@ export const getMeetingDetails = createServerFn({ method: "POST" }).middleware([
     return { ...base, perms, recordings, transcript, versions, audit: logs };
   });
 
-export const addRecording = createServerFn({ method: "POST" }).middleware([requireUser])
-  .validator(z.object({ meetingId: str(60), fileName: str(255), fileUri: str(600), fileSizeBytes: z.number().optional(), mimeType: str(100).optional(), durationSeconds: z.number().optional() }))
-  .handler(async ({ context, data }) => {
-    const sdb = db(context);
-    const me = await loadMe(sdb, context.user);
-    const { m, rel } = await getMeetingFor(sdb, me, data.meetingId);
-    if (!rel.canEdit) fail("Sem permissão para enviar gravação", 403);
-    if (["em_revisao", "aguardando_aprovacao", "aprovada", "arquivada"].includes(m.status)) fail("A reunião não aceita novas gravações neste status");
-    await assertRecordingAllowed(sdb, me, data.durationSeconds);
-    // A URI vem do cliente: só pode ser vinculada a uma única reunião. Sem isso, o servidor
-    // assinaria (com service role) o arquivo privado de outra reunião na hora de transcrever.
-    const fileUri = data.fileUri.trim();
-    if (!fileUri) fail("Envie o arquivo da gravação");
-    const bound = await sdb.entities.Recording.filter({ fileUrl: fileUri }, { limit: 1 });
-    if (isRecordingUriBound(bound.items)) fail("Esta gravação já está vinculada a uma reunião", 409);
-    const r = await sdb.entities.Recording.create({ meetingId: m.id, fileName: data.fileName, fileUrl: fileUri, fileSizeBytes: data.fileSizeBytes, mimeType: data.mimeType, durationSeconds: data.durationSeconds, uploadedByUserId: me.email, uploadedAt: new Date().toISOString(), processingStatus: "enviado" });
-    await sdb.entities.Meeting.update(m.id, { latestRecordingId: r.id, status: m.status === "aguardando_upload" ? "gravacao_enviada" : m.status });
-    await audit(sdb, me, { entityType: "recording", entityId: r.id, meetingId: m.id, eventType: "gravacao_enviada", description: `Gravação "${data.fileName}" enviada (armazenamento privado)` });
-    return { id: r.id };
-  });
-
+// A gravação é criada apenas por POST /api/recordings/upload: o servidor recebe o arquivo,
+// confere a reunião, deriva a duração dos bytes e grava no armazenamento privado.
 // Modos: "auto" (chave própria definida em Administração; sem chave, o motor padrão da plataforma),
 // "manual" (texto colado), "mock" (demonstração). LIMITAÇÃO MVP: sem diarização de falantes.
 export const transcribeRecording = createServerFn({ method: "POST" }).middleware([requireUser])

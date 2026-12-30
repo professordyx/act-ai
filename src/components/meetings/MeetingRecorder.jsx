@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Loader2, Mic, Square } from "lucide-react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { base44 } from "@/api/base44Client";
-import { addRecording } from "@/lib/meetings-fns";
-import { useAct } from "@/hooks/use-act";
+import { uploadRecording } from "@/lib/recording-upload";
 import { useI18n } from "@/lib/i18n";
 import { useBillingCopy } from "@/lib/billing-i18n";
 
@@ -25,13 +24,12 @@ export default function MeetingRecorder({ meetingId, onSaved, maxSeconds = 0 }) 
   const { t } = useI18n();
   const c = useBillingCopy();
   const limit = maxSeconds || 0;
-  const add = useAct(addRecording, t("toast.recordingUploaded"));
+  const qc = useQueryClient();
   const [phase, setPhase] = useState("idle");
   const [seconds, setSeconds] = useState(0);
   const recorder = useRef(null);
   const chunks = useRef([]);
   const stream = useRef(null);
-  const startedAt = useRef(0);
 
   const release = () => {
     stream.current?.getTracks().forEach((track) => track.stop());
@@ -60,27 +58,15 @@ export default function MeetingRecorder({ meetingId, onSaved, maxSeconds = 0 }) 
     const ext = type.includes("ogg") ? "ogg" : type.includes("mp4") ? "m4a" : "webm";
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
     const file = new File([new Blob(chunks.current, { type })], `gravacao-${stamp}.${ext}`, { type });
-    let fileUri;
     try {
-      const uploaded = await base44.integrations.Core.UploadPrivateFile({ file });
-      fileUri = uploaded.file_uri;
-    } catch (err) {
-      toast.error(err?.message || t("rec.uploadFailed"));
-      setPhase("idle");
-      return;
-    }
-    try {
-      await add.mutateAsync({
-        meetingId,
-        fileName: file.name,
-        fileUri,
-        fileSizeBytes: file.size,
-        mimeType: type,
-        durationSeconds: Math.max(1, Math.round((Date.now() - startedAt.current) / 1000)),
-      });
+      // O servidor deriva a duração do próprio áudio e aplica o limite do plano gratuito.
+      await uploadRecording({ meetingId, file });
+      qc.invalidateQueries();
+      toast.success(t("toast.recordingUploaded"));
       setPhase("done");
       onSaved?.();
-    } catch {
+    } catch (err) {
+      toast.error(err?.message || t("rec.uploadFailed"));
       setPhase("idle");
     }
   };
@@ -98,7 +84,6 @@ export default function MeetingRecorder({ meetingId, onSaved, maxSeconds = 0 }) 
       mr.onstop = () => persist(mr.mimeType || mimeType);
       mr.start(1000);
       recorder.current = mr;
-      startedAt.current = Date.now();
       setSeconds(0);
       setPhase("recording");
     } catch {

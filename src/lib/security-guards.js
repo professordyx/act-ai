@@ -11,15 +11,27 @@ export const recordingAccess = ({ isAdmin, email }, meetingId, recording) => {
   return { ok: true };
 };
 
-// URI privada vinda do cliente só pode ser vinculada a uma única reunião.
-export const isRecordingUriBound = (existing) => Array.isArray(existing) && existing.length > 0;
-
 // Texto do usuário nunca é interpolado cru em e-mail: sem tags, sem quebras de linha
 // no assunto e sem URLs clicáveis (phishing em nome do app).
 export const cleanEmailText = (value, max, keepLines = false) => {
   let s = String(value || "").replace(/[<>]/g, "").replace(/https?:\/\//gi, (m) => m.replace("://", "[:]//"));
   s = keepLines ? s.replace(/[\r\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, " ") : s.replace(/\s+/g, " ");
   return s.slice(0, max).trim();
+};
+
+// Só ativa o plano quando a compra paga é a do checkout que criamos, com os assentos
+// e o valor por assento compatíveis com o que ficou pendente na conta.
+export const paidCheckout = (purchases, { checkoutId, seats, amountCents }) => {
+  if (!checkoutId) return null;
+  const paid = (purchases || []).find(
+    (p) => String(p?.checkout_id || "") === String(checkoutId) && ["paid", "succeeded", "active"].includes(String(p?.status || "").toLowerCase()),
+  );
+  if (!paid) return null;
+  const items = Array.isArray(paid.items) ? paid.items.filter(Boolean) : [];
+  const item = items.find((i) => i?.quantity != null) || items[0];
+  if (item?.quantity != null && Number(item.quantity) !== seats) return null;
+  if (item?.amount != null && Number(item.amount) !== amountCents) return null;
+  return paid;
 };
 
 export const normalizeRecipients = (to) =>

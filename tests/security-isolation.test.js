@@ -2,13 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import {
-  cleanEmailText,
-  isRecordingUriBound,
-  normalizeRecipients,
-  recordingAccess,
-  registeredRecipients,
-} from "../src/lib/security-guards.js";
+import { cleanEmailText, normalizeRecipients, paidCheckout, recordingAccess, registeredRecipients } from "../src/lib/security-guards.js";
+import { probeAudioDuration } from "../src/lib/audio-duration.server.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const read = (p) => readFileSync(join(ROOT, p), "utf8");
@@ -41,10 +36,39 @@ test("admin não fura o isolamento entre reuniões", () => {
   assert.deepEqual(recordingAccess(admin, "m2", rec()), { ok: false, reason: "other_meeting" });
 });
 
-test("URI de gravação já vinculada não pode ser reaproveitada", () => {
-  assert.equal(isRecordingUriBound([]), false);
-  assert.equal(isRecordingUriBound(undefined), false);
-  assert.equal(isRecordingUriBound([{ id: "r1", meetingId: "m2" }]), true);
+test("confirmação só aceita a compra do checkout criado, com assentos e valor compatíveis", () => {
+  const criteria = { checkoutId: "cs_1", seats: 3, amountCents: 500 };
+  const purchase = (patch = {}) => ({ checkout_id: "cs_1", status: "paid", items: [{ amount: 500, quantity: 3 }], ...patch });
+  assert.ok(paidCheckout([purchase()], criteria));
+  assert.equal(paidCheckout([purchase({ checkout_id: "cs_antigo" })], criteria), null);
+  assert.equal(paidCheckout([purchase({ status: "pending" })], criteria), null);
+  assert.equal(paidCheckout([purchase({ items: [{ amount: 500, quantity: 5 }] })], criteria), null);
+  assert.equal(paidCheckout([purchase({ items: [{ amount: 900, quantity: 3 }] })], criteria), null);
+  assert.equal(paidCheckout([purchase()], { ...criteria, checkoutId: null }), null);
+  assert.equal(paidCheckout([], criteria), null);
+});
+
+test("duração do áudio é derivada dos bytes do arquivo", () => {
+  const bytes = new Uint8Array(120);
+  const put = (offset, value) => {
+    for (let i = 0; i < value.length; i++) bytes[offset + i] = value.charCodeAt(i);
+  };
+  const u32 = (offset, value) => {
+    bytes[offset] = value & 255;
+    bytes[offset + 1] = (value >> 8) & 255;
+    bytes[offset + 2] = (value >> 16) & 255;
+    bytes[offset + 3] = (value >> 24) & 255;
+  };
+  put(0, "RIFF");
+  u32(4, 112);
+  put(8, "WAVE");
+  put(12, "fmt ");
+  u32(16, 16);
+  u32(28, 16000); // byteRate: 16.000 bytes por segundo
+  put(36, "data");
+  u32(40, 32000); // 32.000 bytes de áudio = 2 segundos
+  assert.equal(probeAudioDuration(bytes), 2);
+  assert.equal(probeAudioDuration(new Uint8Array(80), "audio/desconhecido"), null);
 });
 
 test("assunto de e-mail é sanitizado: sem tags, sem quebras de linha e sem URL clicável", () => {
@@ -90,8 +114,14 @@ test("rota /api/diag removida e sem referências", () => {
   assert.deepEqual(offenders.map((f) => f.replace(`${ROOT}/`, "")), []);
 });
 
-test("transcrição e notificação continuam ligadas às regras de isolamento", () => {
+test("checkout e upload de gravação exigem usuário autenticado", () => {
+  assert.match(read("src/routes/api/create-checkout-session.js"), /middleware: \[requireUserRoute\]/);
+  assert.match(read("src/routes/api/recordings/upload.js"), /middleware: \[requireUserRoute\]/);
+});
+
+test("a gravação nasce no servidor, a partir do arquivo recebido", () => {
+  assert.doesNotMatch(read("src/lib/meetings-fns.js"), /fileUri/);
   assert.match(read("src/lib/meetings-fns.js"), /recordingAccess\(me, m\.id, rec\)/);
-  assert.match(read("src/lib/meetings-fns.js"), /isRecordingUriBound\(/);
+  assert.match(read("src/routes/api/recordings/upload.js"), /probeAudioDuration\(/);
   assert.match(read("src/lib/meeting-core.js"), /registeredRecipients\(/);
 });

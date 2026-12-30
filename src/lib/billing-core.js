@@ -78,13 +78,6 @@ export async function assertCanStartMeeting(sdb, me) {
   return state;
 }
 
-export async function assertRecordingAllowed(sdb, me, durationSeconds) {
-  if (!durationSeconds) return;
-  const state = await billingState(sdb, me);
-  if (state.isPaid) return;
-  if (durationSeconds > PLAN.freeMaxMinutes * 60) throw Object.assign(new Error(FREE_DURATION_MESSAGE), { status: 402 });
-}
-
 export async function recordBillingEvent(sdb, { type, description, amountUsd, seats, providerRef, byEmail }) {
   await sdb.entities.BillingEvent.create({ type, description, amountUsd, seats, providerRef, performedByEmail: byEmail }).catch(() => null);
 }

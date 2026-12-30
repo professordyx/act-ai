@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { db, fail, loadMe } from "@/lib/meeting-core";
 import { PLAN, accountIsActive, auditBilling, billingState, freeUsageToday, getAccount, recordBillingEvent } from "@/lib/billing-core";
+import { paidCheckout } from "@/lib/security-guards";
 
 async function adminOnly(context) {
   const sdb = db(context);
@@ -12,7 +13,6 @@ async function adminOnly(context) {
 }
 
 const listOf = (res) => (Array.isArray(res) ? res : res?.purchases || res?.items || res?.data || []);
-const isPaidPurchase = (p) => ["paid", "succeeded", "active"].includes(String(p?.status || "").toLowerCase());
 const subIdOf = (p) => p?.subscription_id || p?.subscriptionId || undefined;
 
 // Visão da assinatura: qualquer usuário vê o plano da empresa; administrador vê assentos, histórico e custo de API.
@@ -83,33 +83,39 @@ export const startSeatCheckout = createServerFn({ method: "POST" }).middleware([
 export const confirmCheckout = createServerFn({ method: "POST" }).middleware([requireUser]).handler(async ({ context }) => {
   const { sdb, me } = await adminOnly(context);
   const acc = await getAccount(sdb);
+  const checkoutId = acc.lastCheckoutId;
+  const pendingSeats = acc.pendingSeats || 0;
+  // Sem um checkout criado por nós não há o que confirmar: uma compra antiga no mesmo
+  // e-mail nunca ativa o plano.
+  if (!checkoutId || pendingSeats < 1) return { ok: false };
+  const price = acc.pricePerSeatUsd || PLAN.pricePerSeatUsd;
+  const criteria = { checkoutId, seats: pendingSeats, amountCents: Math.round(price * 100) };
   let purchases = [];
   try {
-    purchases = listOf(await sdb.payments.listPurchases({ buyer_email: me.email, limit: 20 }));
+    purchases = listOf(await sdb.payments.listPurchases({ buyer_email: me.email, limit: 50 }));
   } catch (err) {
     fail(`Não foi possível consultar o pagamento: ${err?.message || err}`, 502);
   }
   // O comprador pode ter informado outro e-mail no checkout: confirma pelo checkout que criamos.
-  if (!purchases.length && acc.lastCheckoutId) {
-    purchases = listOf(await sdb.payments.listPurchases({ checkout_id: acc.lastCheckoutId }).catch(() => []));
+  let paid = paidCheckout(purchases, criteria);
+  if (!paid) {
+    const byCheckout = listOf(await sdb.payments.listPurchases({ checkout_id: checkoutId, limit: 20 }).catch(() => []));
+    paid = paidCheckout(byCheckout, criteria);
   }
-  const paid = purchases.filter(isPaidPurchase);
-  if (!paid.length) return { ok: false };
-  const latest = paid[0];
-  const seats = acc.pendingSeats || acc.seats || 1;
-  const price = acc.pricePerSeatUsd || PLAN.pricePerSeatUsd;
-  const periodEnd = latest.current_period_end || latest.currentPeriodEnd || latest.period_end || new Date(Date.now() + 30 * 864e5).toISOString();
+  if (!paid) return { ok: false };
+  const seats = pendingSeats;
+  const periodEnd = paid.current_period_end || paid.currentPeriodEnd || paid.period_end || new Date(Date.now() + 30 * 864e5).toISOString();
   await sdb.entities.BillingAccount.update(acc.id, {
     status: "ativa",
     seats,
     pendingSeats: 0,
-    providerSubscriptionId: subIdOf(latest) || acc.providerSubscriptionId,
+    providerSubscriptionId: subIdOf(paid) || acc.providerSubscriptionId,
     currentPeriodEnd: periodEnd,
     cancelAtPeriodEnd: false,
     lastPaymentAt: new Date().toISOString(),
     updatedByEmail: me.email,
   });
-  await recordBillingEvent(sdb, { type: "assinatura_ativa", description: `Assinatura confirmada: ${seats} assento(s)`, amountUsd: seats * price, seats, providerRef: subIdOf(latest), byEmail: me.email });
+  await recordBillingEvent(sdb, { type: "assinatura_ativa", description: `Assinatura confirmada: ${seats} assento(s)`, amountUsd: seats * price, seats, providerRef: subIdOf(paid), byEmail: me.email });
   await auditBilling(sdb, me, `Assinatura ativada com ${seats} assento(s)`, { seats, periodEnd });
   return { ok: true, seats };
 });
